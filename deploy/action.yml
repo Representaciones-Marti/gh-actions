@@ -13,10 +13,29 @@ inputs:
   ssh-private-key:
     description: 'SSH private key'
     required: true
+  ghcr-token:
+    description: 'GitHub PAT with read:packages scope for GHCR login'
+    required: false
+    default: ''
 
 runs:
   using: "composite"
   steps:
+      # Antes de parar nada: si falta un secreto o el compose no es valido, se corta aqui
+      - name: Check compose and secrets
+        shell: bash
+        run: |
+          file=$(ls docker-compose.yaml docker-compose.yml compose.yaml compose.yml 2>/dev/null | head -1)
+          [ -n "$file" ] || { echo "::error::No hay docker-compose en el repositorio"; exit 1; }
+          docker compose -f "$file" config -q
+          missing=0
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            [ -s "$f" ] || { echo "::error::Falta el secreto $(basename "$f" .txt) en Vaultwarden"; missing=1; }
+          done < <(docker compose -f "$file" config --format json | jq -r '(.secrets // {})[] | .file // empty')
+          [ "$missing" = 0 ] || exit 1
+          echo "Compose y secretos correctos"
+
       - name: Run cleanup command via SSH
         id: ssh-cleanup
         uses: appleboy/ssh-action@v1.2.0
@@ -25,6 +44,7 @@ runs:
           username:  ${{ inputs.ssh-user }}
           key: ${{ inputs.ssh-private-key }}
           script: |
+            set -e
             echo "Cleanup"
             sudo docker compose -p ${{ inputs.compose-name }} down
             rm -rf ${{ inputs.compose-name }} || true
@@ -36,7 +56,7 @@ runs:
           tar -czvf ${{ inputs.compose-name }}.tar.gz * 
 
       - name: Copy using SCP
-        uses: srueda99/scp-action@v12
+        uses: srueda99/scp-action@v13
         with:
           port: 22
           host: ${{ inputs.ssh-host }}
@@ -48,14 +68,21 @@ runs:
       - name: Run remote command via SSH
         id: ssh-command
         uses: appleboy/ssh-action@v1.2.0
+        env:
+          GHCR_TOKEN: ${{ inputs.ghcr-token }}
         with:
+          envs: GHCR_TOKEN
           host: ${{ inputs.ssh-host }}
           username: ${{ inputs.ssh-user }}
           key: ${{ inputs.ssh-private-key }}
           script: |
+            set -e
             echo "Move to ${{ inputs.compose-name }} directory"
             cd /var/lib/docker-deploy/${{ inputs.compose-name }}
             sudo tar -xzvf ${{ inputs.compose-name }}.tar.gz
             sudo chown -R docker-deploy:docker-deploy .
+            if [ -n "$GHCR_TOKEN" ]; then
+              echo "$GHCR_TOKEN" | sudo docker login ghcr.io -u github --password-stdin
+            fi
             echo "Run docker compose up"
             sudo docker compose up -d

@@ -107,6 +107,7 @@ runs:
       id: set-secrets
       shell: bash
       run: |
+        [ -n "$GH_TOKEN" ] || { echo "Sin GH_PAT_TOKEN: no se copian los secretos a GitHub"; exit 0; }
         for i in *.txt; do
             [ -f "$i" ] || break
             gh secret set ${i%.txt} < $i
